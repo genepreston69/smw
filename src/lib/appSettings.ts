@@ -54,6 +54,8 @@ export interface AppSettings {
   benefitBaseAccounts: BenefitBaseAccount[];
   intercompany: IntercompanyRules;
   ebitdaAddBacks: EbitdaAddBackRules;
+  /** Cash Flow: the forecast flags any day cash would end below this. */
+  cashMinimumBalance: number;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -75,6 +77,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     amortization: [],
     exclude: [],
   },
+  cashMinimumBalance: 0,
 };
 
 const name = z.string().trim().min(1).max(80);
@@ -117,6 +120,7 @@ export const SETTING_SCHEMAS = {
         ),
       "An account number can be in only one EBITDA list",
     ),
+  cash_minimum_balance: z.number().min(0).max(1_000_000_000),
 } as const;
 
 export type SettingKey = keyof typeof SETTING_SCHEMAS;
@@ -139,5 +143,6 @@ export function settingsFromRows(
     ),
     intercompany: read("intercompany_names", DEFAULT_SETTINGS.intercompany),
     ebitdaAddBacks: read("ebitda_add_backs", DEFAULT_SETTINGS.ebitdaAddBacks),
+    cashMinimumBalance: read("cash_minimum_balance", DEFAULT_SETTINGS.cashMinimumBalance),
   };
 }

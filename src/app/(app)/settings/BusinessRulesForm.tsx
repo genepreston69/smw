@@ -49,6 +49,7 @@ export function BusinessRulesForm({ settings }: { settings: AppSettings }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [budgetYear, setBudgetYear] = useState(String(settings.budgetYear));
+  const [cashMinimum, setCashMinimum] = useState(String(settings.cashMinimumBalance));
   const [accounts, setAccounts] = useState(
     settings.benefitBaseAccounts.map((a) => a.label).join("\n"),
   );
@@ -101,8 +102,14 @@ export function BusinessRulesForm({ settings }: { settings: AppSettings }) {
       }
       ebitda[f.key] = parsed.accounts;
     }
+    const minimum = Number(cashMinimum.replace(/[$,\s]/g, ""));
+    if (!Number.isFinite(minimum) || minimum < 0) {
+      setMessage({ ok: false, text: "Minimum cash balance must be a number, zero or more." });
+      return;
+    }
     startTransition(async () => {
       const result = await saveBusinessRules({
+        cashMinimumBalance: minimum,
         budgetYear: Number(budgetYear),
         benefitBaseAccounts: benefit.accounts,
         intercompany: { phrases: lines(phrases), acronyms: lines(acronyms) },
@@ -135,6 +142,24 @@ export function BusinessRulesForm({ settings }: { settings: AppSettings }) {
           months ending June 30 of the year before. Growth rates, typed figures
           and initiatives are kept per year, so switching years doesn&rsquo;t
           lose the other year&rsquo;s work.
+        </p>
+      </div>
+
+      <div>
+        <label htmlFor="rule-cash-minimum" className={labelCls}>
+          Cash Flow: minimum cash balance
+        </label>
+        <input
+          id="rule-cash-minimum"
+          inputMode="decimal"
+          value={cashMinimum}
+          onChange={(e) => setCashMinimum(e.target.value)}
+          className={`${fieldCls} max-w-48`}
+        />
+        <p className={hintCls}>
+          The least cash, across all companies, the bank accounts should end a
+          day with. The Cash Flow forecast flags every day that would end
+          below it. Zero flags only an overdraft.
         </p>
       </div>
 

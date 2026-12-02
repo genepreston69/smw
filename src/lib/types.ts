@@ -134,7 +134,9 @@ export type QbSyncStepKind =
   | "general_ledger"
   | "benefit_allocation"
   // One per company: its balance sheet as of the prior month end (0043).
-  | "balance_sheet";
+  | "balance_sheet"
+  // Bank balances, open invoices and bills, and the day's forecast (0046).
+  | "cash_position";
 
 export interface QbSyncRun {
   id: string;
