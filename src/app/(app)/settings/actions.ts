@@ -12,6 +12,7 @@ const rulesSchema = z.object({
   benefitBaseAccounts: SETTING_SCHEMAS.benefit_base_accounts,
   intercompany: SETTING_SCHEMAS.intercompany_names,
   ebitdaAddBacks: SETTING_SCHEMAS.ebitda_add_backs,
+  cashMinimumBalance: SETTING_SCHEMAS.cash_minimum_balance,
 });
 
 /**
@@ -42,6 +43,7 @@ export async function saveBusinessRules(
       { key: "benefit_base_accounts", value: d.benefitBaseAccounts },
       { key: "intercompany_names", value: d.intercompany },
       { key: "ebitda_add_backs", value: d.ebitdaAddBacks },
+      { key: "cash_minimum_balance", value: d.cashMinimumBalance },
     ].map((row) => ({
       ...row,
       updated_at: new Date().toISOString(),

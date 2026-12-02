@@ -3,12 +3,14 @@ import "server-only";
 import { createServiceClient } from "@/lib/supabase/service";
 import {
   syncBalanceSheet,
+  syncCashPosition,
   syncCustomersAndJobs,
   syncGeneralLedger,
   syncJobCosts,
 } from "@/lib/quickbooks";
 import { priorMonthEnd } from "@/lib/balanceSheet";
 import { rebuildBenefitAllocation } from "@/lib/benefitAllocation";
+import { lockCashForecast } from "@/lib/cashFlowServer";
 import type { QbSyncStep, QbSyncStepKind } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
@@ -114,10 +116,24 @@ export async function planSteps(): Promise<StepPlan[]> {
     // The prior month end again, every night: entries posted to it during
     // the close reach the Balance Sheet page the next morning.
     ...balanceSheetSteps(companies),
+    // Bank balances and open invoices and bills, then the morning's forecast
+    // is kept as the day's plan (Financials → Cash Flow).
+    CASH_POSITION_STEP,
     // Last, because job labor and the ledger are both its inputs: without it
     // the dashboards show yesterday's allocation beside today's costs.
     { kind: "benefit_allocation", realm_id: null, label: "Benefit allocation" },
   ];
+}
+
+const CASH_POSITION_STEP: StepPlan = {
+  kind: "cash_position",
+  realm_id: null,
+  label: "Cash position",
+};
+
+/** The step behind the Cash Flow page's Refresh button. */
+export async function planCashPositionSteps(): Promise<StepPlan[]> {
+  return (await syncingCompanies()).length > 0 ? [CASH_POSITION_STEP] : [];
 }
 
 interface SyncingCompany {
@@ -176,21 +192,18 @@ export async function beginScheduledRun(
 
   let { data, error } = await begin(steps);
   // 23514: a step kind the database doesn't know yet. The imports matter more
-  // than the newer steps, so run without them rather than lose the morning.
-  if (error?.code === "23514") {
-    console.error(
-      "Nightly sync is running without the balance sheet pull: apply migration 0043",
-    );
-    steps = steps.filter((s) => s.kind !== "balance_sheet");
+  // than the newer steps, so run without them rather than lose the morning —
+  // newest kind first, since migrations are applied in order.
+  const newerKinds: [QbSyncStepKind, string][] = [
+    ["cash_position", "the cash position pull: apply migration 0046"],
+    ["balance_sheet", "the balance sheet pull: apply migration 0043"],
+    ["benefit_allocation", "the benefit allocation rebuild: apply migration 0037"],
+  ];
+  for (const [kind, what] of newerKinds) {
+    if (error?.code !== "23514") break;
+    console.error(`Nightly sync is running without ${what}`);
+    steps = steps.filter((s) => s.kind !== kind);
     ({ data, error } = await begin(steps));
-  }
-  if (error?.code === "23514") {
-    console.error(
-      "Nightly sync is running without the benefit allocation rebuild: apply migration 0037",
-    );
-    ({ data, error } = await begin(
-      steps.filter((s) => s.kind !== "benefit_allocation"),
-    ));
   }
   if (error) throw new Error(error.message);
   return (data as string | null) ?? null;
@@ -290,6 +303,18 @@ async function executeStep(step: QbSyncStep): Promise<Record<string, number>> {
       // after midnight on the 1st that is the month that ended at midnight.
       const r = await syncBalanceSheet(step.realm_id, priorMonthEnd(localClock().date));
       return { bsAccounts: r.accounts };
+    }
+    case "cash_position": {
+      const today = localClock().date;
+      const r = await syncCashPosition(today);
+      // After the pull, so the plan is built on this morning's balances.
+      const locked = await lockCashForecast(today);
+      return {
+        bankAccounts: r.bankAccounts,
+        openInvoices: r.openInvoices,
+        openBills: r.openBills,
+        forecastLocked: locked ? 1 : 0,
+      };
     }
   }
 }

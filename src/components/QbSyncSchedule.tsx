@@ -42,7 +42,13 @@ function summarize(step: QbSyncStep): string | null {
             ]
           : step.kind === "balance_sheet"
             ? [count(r.bsAccounts, "account")]
-            : [];
+            : step.kind === "cash_position"
+              ? [
+                  count(r.openInvoices, "open invoice"),
+                  count(r.openBills, "open bill"),
+                  count(r.bankAccounts, "bank account"),
+                ]
+              : [];
   const kept = parts.filter(Boolean);
   return kept.length > 0 ? kept.join(" · ") : null;
 }

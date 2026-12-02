@@ -56,6 +56,7 @@ export const EXPECTED_MIGRATIONS: readonly string[] = [
   "0043_balance_sheet.sql",
   "0044_capitalized_jobs.sql",
   "0045_capitalized_job_approvals.sql",
+  "0046_cash_flow.sql",
 ];
 
 /** The first migration that records itself; earlier ones are back-filled. */

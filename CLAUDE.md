@@ -16,6 +16,7 @@ This file holds only what applies everywhere. **Each area of the app has its own
 |---|---|
 | QuickBooks import, nightly sync, sync health | `docs/areas/quickbooks-sync.md` |
 | General ledger import; Financials pivot, Income Statement, Balance Sheet, Ratios, Chart of Accounts, Reconciliation | `docs/areas/general-ledger.md` |
+| Cash Flow (13-week forecast, disbursement choices, plan vs. actual) | `docs/areas/cash-flow.md` |
 | Budget | `docs/areas/budget.md` |
 | Cost of Benefits | `docs/areas/cost-of-benefits.md` |
 | Barge Program | `docs/areas/barge.md` |
@@ -69,7 +70,7 @@ Postgres is the source of truth for everything that matters; the UI is a thin la
 
 ### Business rules: settings vs. code
 
-- **Settings** (`public.app_settings`, migration `0041`; edited by admins under Settings → Business rules): the budget year, the Cost of Benefits base accounts, the sister-company list, and the Income Statement's EBITDA add-back accounts. `src/lib/appSettings.ts` owns the keys, shapes, validation and defaults (a setting with no row uses its default); `loadAppSettings` in `src/lib/appSettingsServer.ts` reads them. Code that depends on one takes it as an argument — never import a constant for these.
+- **Settings** (`public.app_settings`, migration `0041`; edited by admins under Settings → Business rules): the budget year, the Cost of Benefits base accounts, the sister-company list, the Income Statement's EBITDA add-back accounts, and the Cash Flow minimum cash balance. `src/lib/appSettings.ts` owns the keys, shapes, validation and defaults (a setting with no row uses its default); `loadAppSettings` in `src/lib/appSettingsServer.ts` reads them. Code that depends on one takes it as an argument — never import a constant for these.
 - **Code on purpose** (`src/lib/businessRules.ts`): the import-window and freeze dates. Moving one hides or deletes imported history, so it stays a reviewed code change; the file explains each constraint and the tests check them.
 - A new rule the business will want to change on its own schedule belongs in settings: add a key and schema to `appSettings.ts`, a field to `BusinessRulesForm`, and thread it through as an argument.
 

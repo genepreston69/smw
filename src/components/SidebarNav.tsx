@@ -18,6 +18,7 @@ import {
   Rows3,
   Scale,
   Columns2,
+  Banknote,
   HeartPulse,
   Wallet,
   Settings,
@@ -95,6 +96,13 @@ const SECTIONS: NavSection[] = [
         href: "/financials/balance-sheet",
         label: "Balance Sheet",
         icon: Columns2,
+        adminOnly: true,
+      },
+      {
+        // The 13-week cash forecast and the choice of what to disburse.
+        href: "/financials/cash-flow",
+        label: "Cash Flow",
+        icon: Banknote,
         adminOnly: true,
       },
       {

@@ -11,6 +11,7 @@ describe("business rule settings (appSettings.ts)", () => {
     expect(SETTING_SCHEMAS.benefit_base_accounts.safeParse(DEFAULT_SETTINGS.benefitBaseAccounts).success).toBe(true);
     expect(SETTING_SCHEMAS.intercompany_names.safeParse(DEFAULT_SETTINGS.intercompany).success).toBe(true);
     expect(SETTING_SCHEMAS.ebitda_add_backs.safeParse(DEFAULT_SETTINGS.ebitdaAddBacks).success).toBe(true);
+    expect(SETTING_SCHEMAS.cash_minimum_balance.safeParse(DEFAULT_SETTINGS.cashMinimumBalance).success).toBe(true);
   });
 
   it("keeps an account number in only one EBITDA list", () => {

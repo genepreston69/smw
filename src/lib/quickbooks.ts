@@ -4,6 +4,7 @@ import { createServiceClient } from "@/lib/supabase/service";
 import { fetchAllRows } from "@/lib/supabase/fetchAll";
 import { FINANCIALS_START_DATE, JOB_COSTS_START_DATE } from "@/lib/businessRules";
 import { parseBalanceSheetReport, type BsReport } from "@/lib/balanceSheet";
+import { PAY_HISTORY_MONTHS, addMonths, customerPayStats } from "@/lib/cashFlow";
 
 // ---------------------------------------------------------------------------
 // QuickBooks Online OAuth2 + API client.
@@ -1786,4 +1787,229 @@ export async function syncBalanceSheet(
     );
   }
   return { accounts: parsed.accounts };
+}
+
+// ---------------------------------------------------------------------------
+// Cash position (migration 0046): what the Cash Flow forecast is built from
+// ---------------------------------------------------------------------------
+
+/** An Invoice or a Bill, as far as the cash forecast reads it. */
+interface QboOpenTxn {
+  Id: string;
+  TxnDate?: string;
+  DueDate?: string;
+  DocNumber?: string;
+  TotalAmt?: number;
+  Balance?: number;
+  CustomerRef?: { value?: string; name?: string };
+  VendorRef?: { value?: string; name?: string };
+}
+
+interface QboPayment {
+  Id: string;
+  TxnDate?: string;
+  Line?: {
+    Amount?: number;
+    LinkedTxn?: { TxnId?: string; TxnType?: string }[];
+  }[];
+}
+
+const isMissingRelation = (error: { code?: string }) =>
+  error.code === "42P01" || error.code === "PGRST205";
+
+const CASH_MIGRATION_MESSAGE =
+  "Cash Flow needs database migration 0046 (cash flow) — apply it in Supabase.";
+
+/**
+ * Make one company's rows in a sync-owned cash table exactly `rows`: write
+ * first, clear second (as refreshImportWindow does), so a pull that dies
+ * partway leaves the previous rows rather than none.
+ */
+async function replaceCashRows(
+  supabase: ReturnType<typeof createServiceClient>,
+  opts: {
+    table: "cash_bank_accounts" | "cash_open_items" | "cash_customer_pay_stats";
+    conflictKey: string;
+    stampColumn: "fetched_at" | "last_synced_at";
+    orgId: string;
+    realmId: string;
+    /** This pull's stamp, already set on every row. */
+    stamp: string;
+    rows: Record<string, unknown>[];
+  },
+): Promise<void> {
+  const fail = (step: string, error: { code?: string; message: string }) =>
+    new Error(
+      isMissingRelation(error)
+        ? CASH_MIGRATION_MESSAGE
+        : `Cash position ${step} failed (${opts.table}): ${error.message}`,
+    );
+  for (let i = 0; i < opts.rows.length; i += 500) {
+    const { error } = await supabase
+      .from(opts.table)
+      .upsert(opts.rows.slice(i, i + 500), { onConflict: opts.conflictKey });
+    if (error) throw fail("save", error);
+  }
+  const { error } = await supabase
+    .from(opts.table)
+    .delete()
+    .eq("org_id", opts.orgId)
+    .eq("realm_id", opts.realmId)
+    .lt(opts.stampColumn, opts.stamp);
+  if (error) throw fail("cleanup", error);
+}
+
+/**
+ * Pull what the cash forecast is built from, for every connected company:
+ * each bank account's balance, every unpaid invoice and bill, and how long
+ * each customer has taken to pay over the last PAY_HISTORY_MONTHS months.
+ * Read-only against QuickBooks, like every other import.
+ *
+ * `today` is the sync's local date (the history window is counted from it).
+ */
+export async function syncCashPosition(today: string): Promise<{
+  bankAccounts: number;
+  openInvoices: number;
+  openBills: number;
+  companies: number;
+}> {
+  const connections = await getValidConnections();
+  const supabase = createServiceClient();
+  const { data: org } = await supabase
+    .from("organizations")
+    .select("id")
+    .order("created_at")
+    .limit(1)
+    .single();
+  if (!org) throw new Error("No organization found");
+
+  const historyStart = addMonths(today, -PAY_HISTORY_MONTHS);
+  const counts = { bankAccounts: 0, openInvoices: 0, openBills: 0 };
+
+  for (const { accessToken, realmId } of connections) {
+    const accounts = await qboQuery<QboAccount>(
+      accessToken,
+      realmId,
+      "SELECT * FROM Account WHERE Active IN (true, false)",
+    );
+    const openInvoices = await qboQuery<QboOpenTxn>(
+      accessToken,
+      realmId,
+      "SELECT * FROM Invoice WHERE Balance > '0'",
+    );
+    const openBills = await qboQuery<QboOpenTxn>(
+      accessToken,
+      realmId,
+      "SELECT * FROM Bill WHERE Balance > '0'",
+    );
+    const recentInvoices = await qboQuery<QboOpenTxn>(
+      accessToken,
+      realmId,
+      `SELECT * FROM Invoice WHERE TxnDate >= '${historyStart}'`,
+    );
+    const payments = await qboQuery<QboPayment>(
+      accessToken,
+      realmId,
+      `SELECT * FROM Payment WHERE TxnDate >= '${historyStart}'`,
+    );
+
+    const stamp = new Date().toISOString();
+    const scope = { org_id: org.id, realm_id: realmId };
+
+    const bank = accounts.filter(
+      // An inactive account still counts while it holds money.
+      (a) => a.AccountType === "Bank" && (a.Active !== false || (a.CurrentBalance ?? 0) !== 0),
+    );
+    await replaceCashRows(supabase, {
+      table: "cash_bank_accounts",
+      conflictKey: "org_id,realm_id,qb_id",
+      stampColumn: "fetched_at",
+      orgId: org.id,
+      realmId,
+      stamp,
+      rows: bank.map((a) => ({
+        ...scope,
+        qb_id: a.Id,
+        name: a.FullyQualifiedName ?? a.Name,
+        balance: a.CurrentBalance ?? 0,
+        fetched_at: stamp,
+      })),
+    });
+
+    const openRow = (kind: "invoice" | "bill") => (t: QboOpenTxn) => {
+      const party = kind === "invoice" ? t.CustomerRef : t.VendorRef;
+      return {
+        ...scope,
+        kind,
+        qb_id: t.Id,
+        doc_number: t.DocNumber ?? null,
+        party_qb_id: party?.value ?? null,
+        party_name: party?.name ?? (kind === "invoice" ? "(no customer)" : "(no vendor)"),
+        txn_date: t.TxnDate,
+        due_date: t.DueDate ?? null,
+        total_amount: t.TotalAmt ?? t.Balance ?? 0,
+        balance: t.Balance ?? 0,
+        last_synced_at: stamp,
+      };
+    };
+    const isOpen = (t: QboOpenTxn) => Boolean(t.TxnDate) && (t.Balance ?? 0) > 0;
+    const invoiceRows = openInvoices.filter(isOpen).map(openRow("invoice"));
+    const billRows = openBills.filter(isOpen).map(openRow("bill"));
+    await replaceCashRows(supabase, {
+      table: "cash_open_items",
+      conflictKey: "org_id,realm_id,kind,qb_id",
+      stampColumn: "last_synced_at",
+      orgId: org.id,
+      realmId,
+      stamp,
+      rows: [...invoiceRows, ...billRows],
+    });
+
+    const stats = customerPayStats(
+      recentInvoices
+        .filter((i) => i.TxnDate)
+        .map((i) => ({
+          id: i.Id,
+          customerId: i.CustomerRef?.value ?? null,
+          txnDate: i.TxnDate as string,
+        })),
+      payments
+        .filter((p) => p.TxnDate)
+        .map((p) => ({
+          txnDate: p.TxnDate as string,
+          applied: (p.Line ?? []).flatMap((line) =>
+            (line.LinkedTxn ?? [])
+              .filter((l) => l.TxnType === "Invoice" && l.TxnId)
+              // A line applied to several invoices splits its amount evenly:
+              // QuickBooks reports one amount per line, not per link.
+              .map((l, _, links) => ({
+                invoiceId: l.TxnId as string,
+                amount: (line.Amount ?? 0) / links.length,
+              })),
+          ),
+        })),
+    );
+    await replaceCashRows(supabase, {
+      table: "cash_customer_pay_stats",
+      conflictKey: "org_id,realm_id,customer_qb_id",
+      stampColumn: "last_synced_at",
+      orgId: org.id,
+      realmId,
+      stamp,
+      rows: stats.map((s) => ({
+        ...scope,
+        customer_qb_id: s.customerId,
+        avg_days: s.avgDays,
+        payments: s.payments,
+        amount_paid: s.amountPaid,
+        last_synced_at: stamp,
+      })),
+    });
+
+    counts.bankAccounts += bank.length;
+    counts.openInvoices += invoiceRows.length;
+    counts.openBills += billRows.length;
+  }
+
+  return { ...counts, companies: connections.length };
 }
