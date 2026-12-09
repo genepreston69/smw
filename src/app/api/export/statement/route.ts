@@ -9,12 +9,16 @@ import {
   type StatementTotals,
 } from "@/lib/financials";
 import { NO_CLASS } from "@/lib/budget";
-import { loadStatement, statementState } from "@/lib/statementServer";
+import {
+  loadStatement,
+  statementClassesLabel,
+  statementState,
+} from "@/lib/statementServer";
 import { throwIfError } from "@/lib/supabase/throwIfError";
 import { loadAppSettings } from "@/lib/appSettingsServer";
 
 // Excel export of the category income statement: same query params as
-// /financials/statement (including the Class dropdown), same loadStatement
+// /financials/statement (including the Class picker), same loadStatement
 // read and buildCategoryStatement assembly — the file always matches the statement on screen, with account
 // rows nested under their category via Excel row grouping.
 export async function GET(request: Request) {
@@ -56,8 +60,8 @@ export async function GET(request: Request) {
   );
 
   const sp = new URL(request.url).searchParams;
-  const state = statementState((k) => sp.get(k), new Set(companyByRealm.keys()));
-  const { company, from, to, cols: colDim, cls } = state;
+  const state = statementState(sp, new Set(companyByRealm.keys()));
+  const { company, from, to, cols: colDim, classes } = state;
   const { ebitdaAddBacks } = await loadAppSettings(db);
   const { statement } = await loadStatement(
     db,
@@ -65,8 +69,11 @@ export async function GET(request: Request) {
     [...companyByRealm.keys()],
     ebitdaAddBacks,
   );
+  // The file names every selected class, however many.
   const classLabel =
-    cls === null ? "All classes" : cls === NO_CLASS ? "No class assigned" : `Class: ${cls}`;
+    classes.length === 0
+      ? "All classes"
+      : `${classes.length === 1 ? "Class" : "Classes"}: ${statementClassesLabel(classes, Infinity)}`;
 
   const showRowTotal = colDim !== "total";
   const colLabels = statement.colKeys.map((k) =>
@@ -171,9 +178,11 @@ export async function GET(request: Request) {
 
   const buffer = await workbook.xlsx.writeBuffer();
   const classSlug =
-    cls === null
+    classes.length === 0
       ? ""
-      : `-${(cls === NO_CLASS ? "no-class" : cls).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "class"}`;
+      : classes.length > 1
+        ? `-${classes.length}-classes`
+        : `-${(classes[0] === NO_CLASS ? "no-class" : classes[0]).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "class"}`;
   return new Response(Buffer.from(buffer), {
     headers: {
       "Content-Type":
