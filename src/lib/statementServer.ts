@@ -24,32 +24,61 @@ import type { EbitdaAddBackRules } from "@/lib/appSettings";
 // Callers verify the admin role first and pass the service-role client (same
 // access pattern as every Financials read — see migrations 0014/0015).
 //
-// The statement shows one QuickBooks class at a time (or All classes). The
-// ledger is read once as account × month × class cells through
+// The statement shows any set of QuickBooks classes added together (or All
+// classes). The ledger is read once as account × month × class cells through
 // budget_ledger_summary (migrations 0027/0034/0035: one org-scoped,
-// index-range-scanned JSON row), then the chosen class is kept and months are
-// rolled into the chosen columns here. All classes is the plain sum of every
-// class's cells, so the class statements always add up to it exactly.
+// index-range-scanned JSON row), then the chosen classes are kept and months
+// are rolled into the chosen columns here. A set of classes is the plain sum
+// of its classes' cells, and All classes the sum of every class, so the class
+// statements always add up to it exactly.
 
 export interface StatementState {
   company: string; // realm id or "all"
   from: string; // YYYY-MM
   to: string; // YYYY-MM
   cols: StatementColDim;
-  /** QuickBooks class as gl_pivot keys it (NO_CLASS when none); null = All classes. */
-  cls: string | null;
+  /** QuickBooks classes as gl_pivot keys them (NO_CLASS when none), in
+      sortClasses order; empty = All classes. */
+  classes: string[];
+}
+
+/** Most classes one statement URL can carry — far more than any company
+    has, so it only bounds a hand-made URL. */
+export const MAX_STATEMENT_CLASSES = 200;
+
+/** The `class` params (repeated, one per class) → the selected classes:
+    trimmed, deduplicated, in sortClasses order. Blank, over-long and "all"
+    values are dropped, so no class (or only "all") means All classes. */
+export function parseStatementClasses(values: readonly string[]): string[] {
+  const picked = new Set<string>();
+  for (const v of values) {
+    const c = v.trim();
+    if (c && c !== "all" && c.length <= 200) picked.add(c);
+  }
+  return sortClasses(picked).slice(0, MAX_STATEMENT_CLASSES);
+}
+
+/** How one class reads on screen and in the export. */
+export const statementClassLabel = (c: string): string =>
+  c === NO_CLASS ? "No class assigned" : c;
+
+/** A class selection in a few words: "All classes", the class names when
+    there are at most `maxNamed`, otherwise "N classes". */
+export function statementClassesLabel(classes: readonly string[], maxNamed = 2): string {
+  if (classes.length === 0) return "All classes";
+  if (classes.length <= maxNamed) return classes.map(statementClassLabel).join(", ");
+  return `${classes.length} classes`;
 }
 
 /** Page/export params → state; anything invalid falls back to the defaults. */
 export function statementState(
-  get: (key: string) => string | null | undefined,
+  params: URLSearchParams,
   validRealms: ReadonlySet<string>,
 ): StatementState {
-  const company = get("company");
-  const from = get("from") ?? "";
-  const to = get("to") ?? "";
-  const cols = get("cols");
-  const cls = (get("class") ?? "").trim();
+  const company = params.get("company");
+  const from = params.get("from") ?? "";
+  const to = params.get("to") ?? "";
+  const cols = params.get("cols");
   return {
     company: company && validRealms.has(company) ? company : "all",
     // The in-progress month is omitted app-wide: params are clamped to the
@@ -59,7 +88,7 @@ export function statementState(
     cols: STATEMENT_COL_DIMS.some((d) => d.key === cols)
       ? (cols as StatementColDim)
       : "month",
-    cls: cls && cls !== "all" && cls.length <= 200 ? cls : null,
+    classes: parseStatementClasses(params.getAll("class")),
   };
 }
 
@@ -96,7 +125,8 @@ export async function loadStatement(
   /** Which accounts EBITDA adds back (settings.ebitdaAddBacks). */
   ebitdaRules: EbitdaAddBackRules,
 ): Promise<LoadedStatement> {
-  const { company, from, to, cols, cls } = state;
+  const { company, from, to, cols } = state;
+  const selected = state.classes.length > 0 ? new Set(state.classes) : null;
   const realms = company === "all" ? allRealms : [company];
   if (realms.length === 0) {
     return {
@@ -141,9 +171,10 @@ export async function loadStatement(
   for (const [realm, classification, accountType, account, month, amount, rawCls] of summary.accounts) {
     const cellCls = rawCls || NO_CLASS;
     classSet.add(cellCls);
-    if (cls !== null && cellCls !== cls) continue;
+    if (selected !== null && !selected.has(cellCls)) continue;
     // buildCategoryStatement sums cells that share an account and column, so
-    // classes (and companies) fold together with no separate merge step.
+    // the selected classes (and companies) fold together with no separate
+    // merge step.
     cells.push({
       classification,
       account_type: accountType,

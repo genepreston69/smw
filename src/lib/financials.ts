@@ -140,8 +140,8 @@ export function statementExportHref(s: {
   from: string;
   to: string;
   cols: StatementColDim;
-  /** QuickBooks class, or null for All classes. */
-  cls: string | null;
+  /** QuickBooks classes, one `class` param each; empty for All classes. */
+  classes: readonly string[];
 }): string {
   const params = new URLSearchParams({
     company: s.company,
@@ -149,7 +149,7 @@ export function statementExportHref(s: {
     to: s.to,
     cols: s.cols,
   });
-  if (s.cls !== null) params.set("class", s.cls);
+  for (const c of s.classes) params.append("class", c);
   return `/api/export/statement?${params}`;
 }
 

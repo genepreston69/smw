@@ -2,8 +2,9 @@
 
 import { useRouter } from "next/navigation";
 
-/** The Income Statement's Class dropdown: picking a class reloads the
-    statement for that class (each option carries its own page URL). */
+/** A one-class dropdown (Cost of Benefits): picking a class reloads the page
+    for that class (each option carries its own page URL). The Income
+    Statement picks several at once with ClassMultiSelect. */
 export function ClassSelect({
   value,
   options,

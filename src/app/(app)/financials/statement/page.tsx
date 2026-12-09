@@ -12,9 +12,11 @@ import {
   pivotColLabel,
   statementExportHref,
 } from "@/lib/financials";
-import { NO_CLASS } from "@/lib/budget";
+import { sortClasses } from "@/lib/budget";
 import {
   loadStatement,
+  statementClassLabel,
+  statementClassesLabel,
   statementState,
   type LoadedStatement,
   type StatementState,
@@ -27,7 +29,7 @@ import {
   buttonCls,
 } from "@/components/ui";
 import { StatementTable } from "./StatementTable";
-import { ClassSelect } from "./ClassSelect";
+import { ClassMultiSelect } from "./ClassMultiSelect";
 import { throwIfError } from "@/lib/supabase/throwIfError";
 import { loadAppSettings } from "@/lib/appSettingsServer";
 
@@ -36,21 +38,20 @@ import { loadAppSettings } from "@/lib/appSettingsServer";
 // pivot (gl_pivot, account rows, Revenue + Expense): each category row
 // subtotals its member accounts and expands to show them. Amounts are the
 // ledger as booked — no allocations or eliminations — so it ties to QB.
-// One QuickBooks class at a time (Class dropdown, default All classes), with
-// months as columns by default; All classes is the sum of every class.
+// Any set of QuickBooks classes added together (Class picker, default All
+// classes), with months as columns by default; All classes is the sum of
+// every class.
 
 export default async function IncomeStatementPage({
   searchParams,
 }: {
-  searchParams: Promise<{
-    company?: string;
-    from?: string;
-    to?: string;
-    cols?: string;
-    class?: string;
-  }>;
+  // `class` repeats, one per selected class.
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const sp = await searchParams;
+  const sp = new URLSearchParams();
+  for (const [key, value] of Object.entries(await searchParams)) {
+    for (const v of [value ?? []].flat()) sp.append(key, v);
+  }
   // GL data is admin-only; same access pattern as /financials — requireAdmin()
   // verifies the caller, then reads go through the service-role client
   // because the admin RLS qual on the gl_* tables is too slow for app reads.
@@ -70,11 +71,9 @@ export default async function IncomeStatementPage({
     companies.map((c) => [c.realm_id, c.company_name ?? `Company ${c.realm_id}`]),
   );
 
-  const state = statementState(
-    (k) => sp[k as keyof typeof sp],
-    new Set(companyByRealm.keys()),
-  );
-  const { company, from, to, cols: colDim, cls } = state;
+  const state = statementState(sp, new Set(companyByRealm.keys()));
+  const { company, from, to, cols: colDim, classes: selectedClasses } = state;
+  const allClasses = selectedClasses.length === 0;
   const maxMonth = latestMonth();
 
   const href = (overrides: Partial<StatementState>) => {
@@ -84,7 +83,7 @@ export default async function IncomeStatementPage({
     if (s.from !== defaultFrom()) params.set("from", s.from);
     if (s.to !== latestMonth()) params.set("to", s.to);
     if (s.cols !== "month") params.set("cols", s.cols);
-    if (s.cls !== null) params.set("class", s.cls);
+    for (const c of s.classes) params.append("class", c);
     const q = params.toString();
     return q ? `/financials/statement?${q}` : "/financials/statement";
   };
@@ -105,15 +104,10 @@ export default async function IncomeStatementPage({
   const statement = loaded?.statement;
   const hasData = (loaded?.cellCount ?? 0) > 0;
 
-  // The class in view stays listed even when it has no activity in this
-  // period or company, so the dropdown always shows what's selected.
-  const classes = [...(loaded?.classes ?? [])];
-  if (cls !== null && !classes.includes(cls)) classes.push(cls);
-  const classLabel = (c: string) => (c === NO_CLASS ? "No class assigned" : c);
-  const classOptions = [
-    { value: "all", label: "All classes", href: href({ cls: null }) },
-    ...classes.map((c) => ({ value: c, label: classLabel(c), href: href({ cls: c }) })),
-  ];
+  // Classes in view stay listed even when they have no activity in this
+  // period or company, so the picker always shows what's selected.
+  const classOptions = sortClasses([...(loaded?.classes ?? []), ...selectedClasses]);
+  const classesLabel = statementClassesLabel(selectedClasses);
 
   const colLabels = Object.fromEntries(
     (statement?.colKeys ?? []).map((k) => [k, pivotColLabel(colDim, k, companyByRealm)]),
@@ -125,7 +119,7 @@ export default async function IncomeStatementPage({
     .filter((g) => g.label === UNCATEGORIZED)
     .reduce((n, g) => n + g.rows.length, 0);
   const periodHint = `${monthLabel(from)} – ${monthLabel(to)}${
-    cls !== null ? ` · ${classLabel(cls)}` : ""
+    allClasses ? "" : ` · ${classesLabel}`
   }`;
 
   const pill = (active: boolean) =>
@@ -154,11 +148,17 @@ export default async function IncomeStatementPage({
     <div>
       <PageHeader
         title="Income Statement"
-        subtitle="Income and expenses grouped by the Category assigned to each account, for one class at a time. Click a category to expand its accounts."
+        subtitle="Income and expenses grouped by the Category assigned to each account, for all classes or the ones you pick. Click a category to expand its accounts."
         action={
           <div className="flex items-center gap-2">
             <a
-              href={statementExportHref({ company, from, to, cols: colDim, cls })}
+              href={statementExportHref({
+                company,
+                from,
+                to,
+                cols: colDim,
+                classes: selectedClasses,
+              })}
               className={buttonCls("secondary")}
             >
               <Download size={15} strokeWidth={2} />
@@ -194,11 +194,18 @@ export default async function IncomeStatementPage({
         <div className={filterRowCls}>
           {filterLabel("Class")}
           <div className="flex flex-wrap items-center gap-3 py-0.5">
-            <ClassSelect value={cls ?? "all"} options={classOptions} />
+            <ClassMultiSelect
+              selected={selectedClasses}
+              options={classOptions.map((c) => ({ value: c, label: statementClassLabel(c) }))}
+              baseHref={href({ classes: [] })}
+              summary={classesLabel}
+            />
             <span className="text-xs text-ink-400">
-              {cls === null
-                ? "Every class combined. Pick a class to see its own statement."
-                : "This class only. All classes is the sum of every class."}
+              {allClasses
+                ? "Every class combined. Pick one or more classes to see them on their own."
+                : selectedClasses.length === 1
+                  ? "This class only. All classes is the sum of every class."
+                  : `These ${selectedClasses.length} classes added together. All classes is the sum of every class.`}
             </span>
           </div>
         </div>
@@ -214,7 +221,9 @@ export default async function IncomeStatementPage({
           {filterLabel("Period")}
           {company !== "all" && <input type="hidden" name="company" value={company} />}
           {colDim !== "month" && <input type="hidden" name="cols" value={colDim} />}
-          {cls !== null && <input type="hidden" name="class" value={cls} />}
+          {selectedClasses.map((c) => (
+            <input key={c} type="hidden" name="class" value={c} />
+          ))}
           <div className="flex flex-wrap items-center gap-2 py-0.5">
             <input
               type="month"
@@ -291,8 +300,10 @@ export default async function IncomeStatementPage({
       <Card pad={false}>
         {!statement || !hasData ? (
           <EmptyState icon={Landmark} title="No ledger data for this selection">
-            {cls !== null
-              ? "This class has no income or expense activity in the selected period and company. Pick another class or widen the period."
+            {!allClasses
+              ? `${
+                  selectedClasses.length === 1 ? "This class has" : "These classes have"
+                } no income or expense activity in the selected period and company. Pick other classes or widen the period.`
               : "Run a QuickBooks sync in Settings to import the general ledger, or widen the period filter."}
           </EmptyState>
         ) : (
@@ -329,10 +340,11 @@ export default async function IncomeStatementPage({
         : accounts listed there by number, and (unless switched off) any
         account whose QuickBooks detail type or name says so. Expand an
         add-back to see its accounts. Payroll, property and sales taxes are
-        operating costs and are never picked automatically. The Class dropdown shows one QuickBooks class at a time;
-        lines with no class are under &ldquo;No class assigned&rdquo;, and All
-        classes is simply every class added together, so the class statements
-        always sum to it. The % column after each amount is the common-size view: the
+        operating costs and are never picked automatically. The Class picker
+        shows the QuickBooks classes you tick, added together (lines with no
+        class are under &ldquo;No class assigned&rdquo;); All classes is
+        simply every class added together, so the class statements always sum
+        to it. The % column after each amount is the common-size view: the
         amount as a percent of the same column&rsquo;s total income (columns
         with no income show a dash).
       </p>
